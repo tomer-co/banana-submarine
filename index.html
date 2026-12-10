@@ -30,6 +30,7 @@ const CFG = {
   ppm: 20,             // יחידות מסך למטר
   subYRatio: 0.2,      // מיקום הצוללת מגובה המסך
   subMaxV: 430,        // מהירות צידית מקסימלית
+  dragMaxV: 900,       // מהירות מקסימלית במעקב אחרי גרירת אצבע
   tiltDeadzone: 3,     // מעלות
   tiltFull: 22,        // מעלות להטיה מלאה
   lives: 3,
@@ -163,23 +164,32 @@ function goFullscreen() {
 const pointers = new Map();
 // גלילה בספר ההישגים (גרירה / גלגלת)
 const book = { scroll: 0, max: 0, dragY: null, dragStart: 0 };
+// כל אצבע: x נוכחי, x התחלתי, והאם הפכה לגרירה (זזה יותר מ-DRAG_PX)
+const DRAG_PX = 12;
 cv.addEventListener('pointerdown', e => {
-  pointers.set(e.pointerId, e.clientX);
+  pointers.set(e.pointerId, { x: e.clientX, x0: e.clientX, drag: false });
   book.dragY = e.clientY; book.dragStart = book.scroll;
   const r = cv.getBoundingClientRect();
   onTap((e.clientX - r.left) / scale, (e.clientY - r.top) / scale);
 });
 cv.addEventListener('pointermove', e => {
-  if (pointers.has(e.pointerId)) pointers.set(e.pointerId, e.clientX);
-  if (G.state === 'book' && book.dragY != null && pointers.has(e.pointerId))
+  const p = pointers.get(e.pointerId);
+  if (p) { p.x = e.clientX; if (Math.abs(p.x - p.x0) > DRAG_PX) p.drag = true; }
+  if (G.state === 'book' && book.dragY != null && p)
     book.scroll = clamp(book.dragStart - (e.clientY - book.dragY) / scale, 0, book.max);
 });
 cv.addEventListener('wheel', e => { if (G.state === 'book') book.scroll = clamp(book.scroll + e.deltaY * 0.5, 0, book.max); }, { passive: true });
 ['pointerup', 'pointercancel', 'pointerleave'].forEach(t => cv.addEventListener(t, e => pointers.delete(e.pointerId)));
+// לחיצה ממושכת בצד המסך: -1 / 0 / 1 (אצבעות שגוררות לא נספרות)
 function touchDir() {
   const r = cv.getBoundingClientRect(); let d = 0;
-  for (const x of pointers.values()) d += x < r.left + r.width / 2 ? -1 : 1;
+  for (const p of pointers.values()) if (!p.drag) d += p.x < r.left + r.width / 2 ? -1 : 1;
   return clamp(d, -1, 1);
+}
+// גרירה: מיקום X של האצבע ביחידות משחק, או null אם אין גרירה
+function dragX() {
+  for (const p of pointers.values()) if (p.drag) return (p.x - cv.getBoundingClientRect().left) / scale;
+  return null;
 }
 window.addEventListener('keydown', e => {
   input.keys[e.code] = true;
@@ -192,6 +202,9 @@ window.addEventListener('keyup', e => { input.keys[e.code] = false; });
 function steerTarget() {
   const k = input.keys;
   const kd = (k.ArrowRight || k.KeyD ? 1 : 0) - (k.ArrowLeft || k.KeyA ? 1 : 0);
+  // גרירה: הצוללת רודפת אחרי האצבע (מהירות יחסית למרחק, כדי שתיעצר בדיוק מתחתיה)
+  const fx = dragX();
+  if (fx != null) return clamp((clamp(fx, 50, DW - 50) - sub.x) * 12, -CFG.dragMaxV, CFG.dragMaxV);
   const td = touchDir();
   let t = 0;
   if (kd || td) t = clamp(kd + td, -1, 1);
@@ -1015,7 +1028,7 @@ function drawMenu() {
   button('tilt', 'הטיית הטלפון', DW / 2 + 6, by, 160, 50, controlMode === 'tilt' ? 'active' : '');
   button('touch', 'נגיעה במסך', DW / 2 - 166, by, 160, 50, controlMode === 'touch' ? 'active' : '');
   const hy = by + 72;
-  if (controlMode === 'touch') txt('געו בצד ימין או שמאל של המסך', DW / 2, hy, 15, '#e0f7fa', 'center', false, '500');
+  if (controlMode === 'touch') txt('גררו את האצבע או געו בצדי המסך', DW / 2, hy, 15, '#e0f7fa', 'center', false, '500');
   else if (!input.hasTilt && T > 1.5) txt('לא זוהה חיישן הטיה – בחרו "נגיעה במסך"', DW / 2, hy, 15, '#ffcc80', 'center', false, '600');
   else txt('הטו את הטלפון ימינה ושמאלה', DW / 2, hy, 15, '#e0f7fa', 'center', false, '500');
 
