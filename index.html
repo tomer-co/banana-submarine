@@ -164,32 +164,32 @@ function goFullscreen() {
 const pointers = new Map();
 // גלילה בספר ההישגים (גרירה / גלגלת)
 const book = { scroll: 0, max: 0, dragY: null, dragStart: 0 };
-// כל אצבע: x נוכחי, x התחלתי, והאם הפכה לגרירה (זזה יותר מ-DRAG_PX)
-const DRAG_PX = 12;
+// כל אצבע על המסך: המיקום האופקי הנוכחי שלה
 cv.addEventListener('pointerdown', e => {
-  pointers.set(e.pointerId, { x: e.clientX, x0: e.clientX, drag: false });
+  pointers.set(e.pointerId, { x: e.clientX });
   book.dragY = e.clientY; book.dragStart = book.scroll;
   const r = cv.getBoundingClientRect();
   onTap((e.clientX - r.left) / scale, (e.clientY - r.top) / scale);
 });
 cv.addEventListener('pointermove', e => {
   const p = pointers.get(e.pointerId);
-  if (p) { p.x = e.clientX; if (Math.abs(p.x - p.x0) > DRAG_PX) p.drag = true; }
+  if (p) p.x = e.clientX;
   if (G.state === 'book' && book.dragY != null && p)
     book.scroll = clamp(book.dragStart - (e.clientY - book.dragY) / scale, 0, book.max);
 });
 cv.addEventListener('wheel', e => { if (G.state === 'book') book.scroll = clamp(book.scroll + e.deltaY * 0.5, 0, book.max); }, { passive: true });
 ['pointerup', 'pointercancel', 'pointerleave'].forEach(t => cv.addEventListener(t, e => pointers.delete(e.pointerId)));
-// לחיצה ממושכת בצד המסך: -1 / 0 / 1 (אצבעות שגוררות לא נספרות)
+// מצב "לחיצה בצדדים": -1 / 0 / 1 לפי הצד שבו מחזיקים
 function touchDir() {
   const r = cv.getBoundingClientRect(); let d = 0;
-  for (const p of pointers.values()) if (!p.drag) d += p.x < r.left + r.width / 2 ? -1 : 1;
+  for (const p of pointers.values()) d += p.x < r.left + r.width / 2 ? -1 : 1;
   return clamp(d, -1, 1);
 }
-// גרירה: מיקום X של האצבע ביחידות משחק, או null אם אין גרירה
-function dragX() {
-  for (const p of pointers.values()) if (p.drag) return (p.x - cv.getBoundingClientRect().left) / scale;
-  return null;
+// מצב "גרירה": מיקום X של האצבע האחרונה ביחידות משחק, או null אם אין אצבע
+function fingerX() {
+  let last = null;
+  for (const p of pointers.values()) last = p;
+  return last ? (last.x - cv.getBoundingClientRect().left) / scale : null;
 }
 window.addEventListener('keydown', e => {
   input.keys[e.code] = true;
@@ -202,19 +202,20 @@ window.addEventListener('keyup', e => { input.keys[e.code] = false; });
 function steerTarget() {
   const k = input.keys;
   const kd = (k.ArrowRight || k.KeyD ? 1 : 0) - (k.ArrowLeft || k.KeyA ? 1 : 0);
-  // גרירה: הצוללת רודפת אחרי האצבע (מהירות יחסית למרחק, כדי שתיעצר בדיוק מתחתיה)
-  const fx = dragX();
-  if (fx != null) return clamp((clamp(fx, 50, DW - 50) - sub.x) * 12, -CFG.dragMaxV, CFG.dragMaxV);
-  const td = touchDir();
-  let t = 0;
-  if (kd || td) t = clamp(kd + td, -1, 1);
-  else if (controlMode === 'tilt' && input.hasTilt) {
-    let g = input.gamma - input.base;
-    const dz = CFG.tiltDeadzone;
-    g = Math.abs(g) < dz ? 0 : (Math.abs(g) - dz) * Math.sign(g);
-    t = clamp(g / (CFG.tiltFull - dz), -1, 1);
+  if (kd) return kd * CFG.subMaxV;   // מקלדת (למחשב) עובדת תמיד
+
+  if (controlMode === 'drag') {
+    // הצוללת רודפת אחרי האצבע: מהירות יחסית למרחק, כדי שתיעצר בדיוק מתחתיה
+    const fx = fingerX();
+    return fx == null ? 0 : clamp((clamp(fx, 50, DW - 50) - sub.x) * 12, -CFG.dragMaxV, CFG.dragMaxV);
   }
-  return t * CFG.subMaxV;
+  if (controlMode === 'sides') return touchDir() * CFG.subMaxV;
+
+  if (!input.hasTilt) return 0;      // הטיה בלבד – מגע לא משפיע
+  let g = input.gamma - input.base;
+  const dz = CFG.tiltDeadzone;
+  g = Math.abs(g) < dz ? 0 : (Math.abs(g) - dz) * Math.sign(g);
+  return clamp(g / (CFG.tiltFull - dz), -1, 1) * CFG.subMaxV;
 }
 
 document.addEventListener('visibilitychange', () => {
@@ -226,9 +227,13 @@ document.addEventListener('visibilitychange', () => {
 // ================================================================
 let best = 0;
 try { best = +localStorage.getItem(BEST_KEY) || 0; } catch (e) {}
-// שיטת שליטה: 'tilt' (חיישן) או 'touch' (נגיעה בצדי המסך). נשמרת בין משחקים
+// שיטת שליטה: 'tilt' (הטיה), 'drag' (גרירה), 'sides' (לחיצה בצדדים). נשמרת בין משחקים
+const CONTROLS = [['tilt', 'הטיית טלפון'], ['drag', 'גרירה'], ['sides', 'לחיצה בצדדים']];
 let controlMode = 'tilt';
-try { controlMode = localStorage.getItem(CONTROL_KEY) === 'touch' ? 'touch' : 'tilt'; } catch (e) {}
+try {
+  const v = localStorage.getItem(CONTROL_KEY);
+  controlMode = v === 'drag' || v === 'sides' ? v : v === 'touch' ? 'sides' : 'tilt';   // 'touch' = ערך מגרסה קודמת
+} catch (e) {}
 function setControl(m) { controlMode = m; SFX.bloop(); try { localStorage.setItem(CONTROL_KEY, m); } catch (e) {} }
 
 const G = { state: 'menu', paused: false, t: 0, depth: 0, score: 0, speed: CFG.baseSpeed, scroll: 60,
@@ -260,7 +265,7 @@ function onTap(x, y) {
     return;
   }
   if (G.state === 'menu') {
-    if (b && (b.id === 'tilt' || b.id === 'touch')) setControl(b.id);
+    if (b && CONTROLS.some(([id]) => id === b.id)) setControl(b.id);
     else if (b && b.id === 'book') { G.state = 'book'; book.scroll = 0; SFX.bloop(); }
     else if (x == null || (b && b.id === 'start')) {
       if (controlMode === 'tilt') requestTiltPermission();
@@ -1007,13 +1012,13 @@ function drawHUD() {
 
 // כפתורים מצוירים על הקנבס; נבנים מחדש בכל פריים לצורך זיהוי נגיעה
 let buttons = [];
-function button(id, label, x, y, w, h, style) {
+function button(id, label, x, y, w, h, style, fontSize = Math.round(h * 0.4)) {
   buttons.push({ id, x, y, w, h });
   const on = style === 'primary' || style === 'active';
   c.fillStyle = style === 'primary' ? '#ffe135' : style === 'active' ? '#80deea' : 'rgba(0,20,50,0.55)';
   rr(c, x, y, w, h, h / 2); c.fill();
   c.strokeStyle = on ? '#ffffff' : 'rgba(255,255,255,0.45)'; c.lineWidth = 2; c.stroke();
-  c.font = `800 ${Math.round(h * 0.4)}px system-ui, "Segoe UI", Arial, sans-serif`;
+  c.font = `800 ${fontSize}px system-ui, "Segoe UI", Arial, sans-serif`;
   c.textAlign = 'center'; c.textBaseline = 'middle'; c.direction = 'rtl';
   c.fillStyle = on ? '#10233f' : '#ffffff'; c.fillText(label, x + w / 2, y + h / 2 + 1);
 }
@@ -1025,11 +1030,14 @@ function drawMenu() {
 
   txt('שליטה:', DW / 2, y0 + 90, 18, '#b3e5fc', 'center', false, '700');
   const by = y0 + 110;
-  button('tilt', 'הטיית הטלפון', DW / 2 + 6, by, 160, 50, controlMode === 'tilt' ? 'active' : '');
-  button('touch', 'נגיעה במסך', DW / 2 - 166, by, 160, 50, controlMode === 'touch' ? 'active' : '');
+  // שלושה כפתורים, מימין לשמאל: הטיה, גרירה, לחיצה בצדדים
+  const bw = 120, gap = 6, bx0 = DW / 2 + (bw * 3 + gap * 2) / 2;
+  CONTROLS.forEach(([id, label], i) =>
+    button(id, label, bx0 - (i + 1) * bw - i * gap, by, bw, 50, controlMode === id ? 'active' : '', 16));
   const hy = by + 72;
-  if (controlMode === 'touch') txt('גררו את האצבע או געו בצדי המסך', DW / 2, hy, 15, '#e0f7fa', 'center', false, '500');
-  else if (!input.hasTilt && T > 1.5) txt('לא זוהה חיישן הטיה – בחרו "נגיעה במסך"', DW / 2, hy, 15, '#ffcc80', 'center', false, '600');
+  if (controlMode === 'drag') txt('גררו את האצבע – הצוללת תעקוב אחריה', DW / 2, hy, 15, '#e0f7fa', 'center', false, '500');
+  else if (controlMode === 'sides') txt('געו והחזיקו בצד ימין או שמאל של המסך', DW / 2, hy, 15, '#e0f7fa', 'center', false, '500');
+  else if (!input.hasTilt && T > 1.5) txt('לא זוהה חיישן הטיה – בחרו שיטה אחרת', DW / 2, hy, 15, '#ffcc80', 'center', false, '600');
   else txt('הטו את הטלפון ימינה ושמאלה', DW / 2, hy, 15, '#e0f7fa', 'center', false, '500');
 
   button('start', 'התחל', DW / 2 - 100, y0 + 206, 200, 58, 'primary');
@@ -1112,8 +1120,15 @@ function drawBook() {
 
 // רמז לשליטה במגע בשניות הראשונות של המשחק
 function drawTouchHint() {
-  if (controlMode !== 'touch' || G.state !== 'playing' || G.t > 3) return;
+  if (controlMode === 'tilt' || G.state !== 'playing' || G.t > 3) return;
   const a = (1 - G.t / 3) * 0.5, y = H * 0.82;
+  if (controlMode === 'drag') {   // אצבע מדומה שזזה מצד לצד
+    const fx = DW / 2 + Math.sin(G.t * 3) * 90;
+    c.fillStyle = `rgba(255,255,255,${a * 0.5})`; c.fillRect(40, y - 2, DW - 80, 4);
+    c.fillStyle = `rgba(255,255,255,${a * 1.6})`; c.beginPath(); c.arc(fx, y, 16, 0, TAU); c.fill();
+    txt('גררו', DW / 2, y + 44, 20, `rgba(255,255,255,${a * 1.8})`);
+    return;
+  }
   c.fillStyle = `rgba(255,255,255,${a * 0.25})`; c.fillRect(0, y - 50, DW / 2 - 3, 100); c.fillRect(DW / 2 + 3, y - 50, DW / 2 - 3, 100);
   c.fillStyle = `rgba(255,255,255,${a * 1.6})`;
   c.beginPath(); c.moveTo(70, y); c.lineTo(100, y - 22); c.lineTo(100, y + 22); c.closePath(); c.fill();
