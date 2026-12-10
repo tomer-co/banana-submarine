@@ -30,7 +30,7 @@ const CFG = {
   ppm: 20,             // יחידות מסך למטר
   subYRatio: 0.2,      // מיקום הצוללת מגובה המסך
   subMaxV: 430,        // מהירות צידית מקסימלית
-  dragMaxV: 900,       // מהירות מקסימלית במעקב אחרי גרירת אצבע
+  dragGain: 1.0,       // גרירה: כמה הצוללת זזה ביחס לתזוזת האצבע (1 = אותו מרחק)
   tiltDeadzone: 3,     // מעלות
   tiltFull: 22,        // מעלות להטיה מלאה
   lives: 3,
@@ -144,7 +144,7 @@ const vibrate = p => { try { navigator.vibrate && navigator.vibrate(p); } catch 
 // ================================================================
 //  קלט: הטיה, מגע, מקלדת
 // ================================================================
-const input = { gamma: null, base: 0, hasTilt: false, keys: {} };
+const input = { gamma: null, base: 0, hasTilt: false, keys: {}, dragDX: 0 };
 window.addEventListener('deviceorientation', e => {
   if (e.gamma == null) return;
   input.gamma = e.gamma; input.hasTilt = true;
@@ -164,32 +164,29 @@ function goFullscreen() {
 const pointers = new Map();
 // גלילה בספר ההישגים (גרירה / גלגלת)
 const book = { scroll: 0, max: 0, dragY: null, dragStart: 0 };
-// כל אצבע על המסך: המיקום האופקי הנוכחי שלה
+// כל אצבע על המסך: מיקום אופקי נוכחי (x) ומיקום הנגיעה הראשונה (x0)
 cv.addEventListener('pointerdown', e => {
-  pointers.set(e.pointerId, { x: e.clientX });
+  pointers.set(e.pointerId, { x: e.clientX, x0: e.clientX });
   book.dragY = e.clientY; book.dragStart = book.scroll;
   const r = cv.getBoundingClientRect();
   onTap((e.clientX - r.left) / scale, (e.clientY - r.top) / scale);
 });
 cv.addEventListener('pointermove', e => {
   const p = pointers.get(e.pointerId);
-  if (p) p.x = e.clientX;
-  if (G.state === 'book' && book.dragY != null && p)
+  if (!p) return;
+  // מצב גרירה בלבד: מצטברת תזוזת האצבע, והצוללת זזה באותו מרחק (לא קופצת למקום האצבע)
+  if (controlMode === 'drag' && G.state === 'playing' && !G.paused) input.dragDX += (e.clientX - p.x) / scale * CFG.dragGain;
+  p.x = e.clientX;
+  if (G.state === 'book' && book.dragY != null)
     book.scroll = clamp(book.dragStart - (e.clientY - book.dragY) / scale, 0, book.max);
 });
 cv.addEventListener('wheel', e => { if (G.state === 'book') book.scroll = clamp(book.scroll + e.deltaY * 0.5, 0, book.max); }, { passive: true });
 ['pointerup', 'pointercancel', 'pointerleave'].forEach(t => cv.addEventListener(t, e => pointers.delete(e.pointerId)));
-// מצב "לחיצה בצדדים": -1 / 0 / 1 לפי הצד שבו מחזיקים
+// מצב "לחיצה בצדדים": -1 / 0 / 1 לפי הצד שבו האצבע נגעה (גרירה לא משנה את הצד)
 function touchDir() {
   const r = cv.getBoundingClientRect(); let d = 0;
-  for (const p of pointers.values()) d += p.x < r.left + r.width / 2 ? -1 : 1;
+  for (const p of pointers.values()) d += p.x0 < r.left + r.width / 2 ? -1 : 1;
   return clamp(d, -1, 1);
-}
-// מצב "גרירה": מיקום X של האצבע האחרונה ביחידות משחק, או null אם אין אצבע
-function fingerX() {
-  let last = null;
-  for (const p of pointers.values()) last = p;
-  return last ? (last.x - cv.getBoundingClientRect().left) / scale : null;
 }
 window.addEventListener('keydown', e => {
   input.keys[e.code] = true;
@@ -204,11 +201,7 @@ function steerTarget() {
   const kd = (k.ArrowRight || k.KeyD ? 1 : 0) - (k.ArrowLeft || k.KeyA ? 1 : 0);
   if (kd) return kd * CFG.subMaxV;   // מקלדת (למחשב) עובדת תמיד
 
-  if (controlMode === 'drag') {
-    // הצוללת רודפת אחרי האצבע: מהירות יחסית למרחק, כדי שתיעצר בדיוק מתחתיה
-    const fx = fingerX();
-    return fx == null ? 0 : clamp((clamp(fx, 50, DW - 50) - sub.x) * 12, -CFG.dragMaxV, CFG.dragMaxV);
-  }
+  if (controlMode === 'drag') return 0;   // בגרירה הצוללת מוזזת ישירות ב-updateSub
   if (controlMode === 'sides') return touchDir() * CFG.subMaxV;
 
   if (!input.hasTilt) return 0;      // הטיה בלבד – מגע לא משפיע
@@ -251,7 +244,8 @@ function startGame() {
     hitStop: 0, shake: 0, slowT: 0, flash: 0, stateT: 0, newBest: false, nextMark: 250, zone: 0, tier: 0 });
   Object.assign(sub, { x: DW / 2, vx: 0, sink: 0, rot: 0 });
   obstacles = []; pickups = []; popups = [];
-  pointers.clear();                // האצבע שלחצה "התחל" לא תיחשב כהיגוי
+  if (controlMode === 'sides') pointers.clear();   // האצבע שלחצה "התחל" לא תיחשב כלחיצה בצד
+  input.dragDX = 0;
   input.base = input.gamma ?? 0;   // כיול: הזווית הנוכחית = "ישר"
 }
 
@@ -851,10 +845,16 @@ function updateSub(dt) {
     const target = G.state === 'playing' ? steerTarget() : Math.sin(T * 0.6) * 70;
     sub.vx += (target - sub.vx) * Math.min(1, dt * 8);
     sub.x += sub.vx * dt;
+    if (sub.vx > 35) sub.face = 1; else if (sub.vx < -35) sub.face = -1;
+    // גרירה: הצוללת זזה בדיוק בתזוזת האצבע מאז הפריים הקודם
+    if (G.state === 'playing' && input.dragDX) {
+      sub.x += input.dragDX;
+      if (Math.abs(input.dragDX) > 0.5) sub.face = input.dragDX > 0 ? 1 : -1;
+    }
     if (sub.x < 50) { sub.x = 50; if (sub.vx < 0) sub.vx = 0; }
     if (sub.x > DW - 50) { sub.x = DW - 50; if (sub.vx > 0) sub.vx = 0; }
-    if (sub.vx > 35) sub.face = 1; else if (sub.vx < -35) sub.face = -1;
   }
+  input.dragDX = 0;
   if (G.state === 'dying') { sub.sink += dt * (40 + G.stateT * 140); sub.rot += dt * 1.1; }
   sub.fs += (sub.face - sub.fs) * Math.min(1, dt * 10);
   sub.prop += dt * (12 + G.scroll * 0.05);
