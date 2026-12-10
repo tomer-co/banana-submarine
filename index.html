@@ -38,9 +38,22 @@ const CFG = {
   shieldTime: 5,
   multSteps: [100, 250, 500, 1000, 2000], // מטרים ללא פגיעה לכל מדרגת מכפיל
   pearlPoints: 25,
+  goalDepth: 2500,     // קרקעית הים: הגעה לכאן = ניצחון וגביע
+  lifeBonus: 500,      // בונוס ניקוד לכל לב שנשאר בניצחון
 };
 const DEBUG = /debug/.test(location.search);
+// מצב צ'יט: קוד סודי במסך הפתיחה (נשמר בטלפון), או ?cheat=67 בכתובת.
+// הקוד: פינה ימנית-עליונה, שמאלית-עליונה, ימנית-תחתונה, שמאלית-תחתונה, ואז 3 לחיצות על הכותרת
+// ריצות צ'יט לא נשמרות בשיא ובגביעים
+const CHEAT_KEY = 'bananaSub.cheat';
+let CHEAT = new URLSearchParams(location.search).get('cheat') === '67';
+try { if (localStorage.getItem(CHEAT_KEY) === '1') CHEAT = true; } catch (e) {}
+const CHEAT_CODE = ['TR', 'TL', 'BR', 'BL', 'title', 'title', 'title'];
+const secret = { n: 0, t: 0 };
+const CHEAT_STARTS = [0, 500, 1000, 1500, 2000, 2450];
+const cheat = { god: true, start: 0 };
 const BEST_KEY = 'bananaSub.best';
+const TROPHY_KEY = 'bananaSub.trophies';   // כמה פעמים הגיעו לקרקעית
 const CONTROL_KEY = 'bananaSub.control';
 
 // ================================================================
@@ -87,7 +100,7 @@ window.addEventListener('resize', resize); resize();
 //  גודל = גודל לוגי (ביחידות משחק) שבו התמונה תצויר. כל התמונות פונות ימינה.
 // ================================================================
 const IMG_SIZES = {
-  submarine: [120, 80], couch: [124, 64], bananas: [90, 80], puffer: [52, 52], puffer_inflated: [52, 52],
+  submarine: [120, 80], trophy: [120, 140], couch: [124, 64], bananas: [90, 80], puffer: [52, 52], puffer_inflated: [52, 52],
   underwear: [66, 46], remote: [30, 88], monitor: [96, 84], sixseven_1: [96, 80], sixseven_2: [96, 80],
   duck: [70, 56], pizza: [64, 72], toilet: [64, 84],
   cart: [104, 90], gnome: [56, 90], washer: [84, 92], piano: [136, 96], unicorn: [100, 90], cow: [110, 90],
@@ -138,6 +151,7 @@ const SFX = {
   bloop() { tone(300, 700, 0.08, 'sine', 0.08); },
   level() { tone(600, 900, 0.1, 'triangle', 0.1); tone(900, 1300, 0.12, 'triangle', 0.1, 0.1); },
   over() { [400, 300, 220, 150].forEach((f, i) => tone(f, f * 0.9, 0.25, 'triangle', 0.15, i * 0.2)); },
+  win() { [523, 659, 784, 1047, 784, 1047].forEach((f, i) => tone(f, f, i === 5 ? 0.6 : 0.16, 'triangle', 0.14, i * 0.15)); },
 };
 const vibrate = p => { try { navigator.vibrate && navigator.vibrate(p); } catch (e) {} };
 
@@ -220,6 +234,8 @@ document.addEventListener('visibilitychange', () => {
 // ================================================================
 let best = 0;
 try { best = +localStorage.getItem(BEST_KEY) || 0; } catch (e) {}
+let trophies = 0;
+try { trophies = +localStorage.getItem(TROPHY_KEY) || 0; } catch (e) {}
 // שיטת שליטה: 'tilt' (הטיה), 'drag' (גרירה), 'sides' (לחיצה בצדדים). נשמרת בין משחקים
 const CONTROLS = [['tilt', 'הטיית טלפון'], ['drag', 'גרירה'], ['sides', 'לחיצה בצדדים']];
 let controlMode = 'tilt';
@@ -236,17 +252,23 @@ const sub = { x: DW / 2, y: 0, vx: 0, face: 1, fs: 1, prop: 0, sink: 0, rot: 0, 
 let obstacles = [], pickups = [], particles = [], popups = [];
 let T = 0; // שעון אנימציה כללי
 
-const ZONES = [[0, 'פני המים'], [200, 'אזור הדמדומים'], [1000, 'אזור חצות'], [2500, 'התהום']];
+const ZONES = [[0, 'פני המים'], [200, 'אזור הדמדומים'], [1000, 'אזור חצות'], [2000, 'אתם כבר ממש מתקדמים!']];
 
 function startGame() {
   Object.assign(G, { state: 'playing', paused: false, t: 0, depth: 0, score: 0, speed: CFG.baseSpeed,
     lives: CFG.lives, invuln: 0, shield: 0, cleanDepth: 0, mult: 1, spawnT: 1.2, puT: rand(6, 10),
-    hitStop: 0, shake: 0, slowT: 0, flash: 0, stateT: 0, newBest: false, nextMark: 250, zone: 0, tier: 0 });
+    hitStop: 0, shake: 0, slowT: 0, flash: 0, stateT: 0, newBest: false, nextMark: 250, zone: 0, tier: 0,
+    bonus: 0, floorY: 9999, floorWarn: false });
   Object.assign(sub, { x: DW / 2, vx: 0, sink: 0, rot: 0 });
   obstacles = []; pickups = []; popups = [];
   if (controlMode === 'sides') pointers.clear();   // האצבע שלחצה "התחל" לא תיחשב כלחיצה בצד
   input.dragDX = 0;
   input.base = input.gamma ?? 0;   // כיול: הזווית הנוכחית = "ישר"
+  if (CHEAT && cheat.start) {
+    const d = cheat.start;
+    Object.assign(G, { depth: d, t: Math.min(400, d / 12), tier: tierOf(d), nextMark: Math.floor(d / 250) * 250 + 250,
+      zone: ZONES.reduce((z, [m], i) => d >= m ? i : z, 0) });
+  }
 }
 
 // x,y ביחידות משחק; בלי קואורדינטות (מקלדת) = הפעולה הראשית
@@ -259,16 +281,33 @@ function onTap(x, y) {
     return;
   }
   if (G.state === 'menu') {
+    // קוד סודי: כל לחיצה עד 2 שניות אחרי הקודמת; לחיצה לא נכונה מאפסת
+    if (x != null && !b) {
+      const ty = Math.max(H * 0.34, 200), cw = 44, ch = 80;
+      const spot = Math.abs(y - ty) < 35 && Math.abs(x - DW / 2) < 140 ? 'title'
+        : y < ch ? (x > DW - cw ? 'TR' : x < cw ? 'TL' : '') : y > H - ch ? (x > DW - cw ? 'BR' : x < cw ? 'BL' : '') : '';
+      if (T - secret.t > 2) secret.n = 0;
+      secret.t = T;
+      secret.n = spot === CHEAT_CODE[secret.n] ? secret.n + 1 : spot === CHEAT_CODE[0] ? 1 : 0;
+      if (secret.n === CHEAT_CODE.length) {
+        secret.n = 0; CHEAT = !CHEAT;
+        try { localStorage.setItem(CHEAT_KEY, CHEAT ? '1' : '0'); } catch (e) {}
+        popup(CHEAT ? "צ'יט הופעל!" : "צ'יט כובה", DW / 2, ty - 60, '#ff80ab', 30); SFX.level();
+      }
+      return;
+    }
+    if (b && b.id === 'cheatGod') { cheat.god = !cheat.god; SFX.bloop(); return; }
+    if (b && b.id === 'cheatStart') { cheat.start = CHEAT_STARTS[(CHEAT_STARTS.indexOf(cheat.start) + 1) % CHEAT_STARTS.length]; SFX.bloop(); return; }
     if (b && CONTROLS.some(([id]) => id === b.id)) setControl(b.id);
     else if (b && b.id === 'book') { G.state = 'book'; book.scroll = 0; SFX.bloop(); }
     else if (x == null || (b && b.id === 'start')) {
       if (controlMode === 'tilt') requestTiltPermission();
       goFullscreen(); startGame();
     }
-  } else if (G.state === 'over' && G.stateT > 0.8) {
+  } else if ((G.state === 'over' && G.stateT > 0.8) || (G.state === 'won' && G.stateT > 3.2)) {
     if (x == null || (b && b.id === 'again')) startGame();
     else if (b && b.id === 'menu') {
-      Object.assign(G, { state: 'menu', stateT: 0, depth: 0, score: 0, speed: CFG.baseSpeed });
+      Object.assign(G, { state: 'menu', stateT: 0, depth: 0, score: 0, speed: CFG.baseSpeed, floorY: 9999 });
       Object.assign(sub, { x: DW / 2, vx: 0, sink: 0, rot: 0 });
       obstacles = []; pickups = []; popups = [];
     }
@@ -733,6 +772,7 @@ function onHit(o) {
   const cx = (o.x + sub.x) / 2, cy = (o.y + sub.y) / 2;
   if (G.shield > 0) { knock(o); burst(cx, cy); SFX.bloop(); return; }
   if (G.invuln > 0) return;
+  if (CHEAT && cheat.god) { knock(o); burst(cx, cy); SFX.bloop(); return; }
   knock(o); burst(cx, cy);
   G.lives--;
   if (G.mult > 1) popup('הרצף נשבר', DW / 2, sub.y + 80, '#ff8a80', 22);
@@ -744,8 +784,21 @@ function onHit(o) {
   if (G.lives <= 0) {
     G.state = 'dying'; G.stateT = 0; G.shield = 0;
     vibrate([100, 60, 350]); SFX.over();
-    if (G.score > best) { best = Math.floor(G.score); G.newBest = true; try { localStorage.setItem(BEST_KEY, best); } catch (e) {} }
+    if (G.score > best && !CHEAT) { best = Math.floor(G.score); G.newBest = true; try { localStorage.setItem(BEST_KEY, best); } catch (e) {} }
   }
+}
+
+// הגעה לקרקעית: ניצחון, בונוס על לבבות שנשארו, וגביע
+function winGame() {
+  G.state = 'won'; G.stateT = 0; G.depth = CFG.goalDepth; G.invuln = 0;
+  G.bonus = G.lives * CFG.lifeBonus; G.score += G.bonus;
+  for (const o of obstacles) if (!o.knock) knock(o);
+  pickups = [];
+  if (!CHEAT) trophies++;
+  if (G.score > best && !CHEAT) { best = Math.floor(G.score); G.newBest = true; }
+  if (!CHEAT) try { localStorage.setItem(TROPHY_KEY, trophies); localStorage.setItem(BEST_KEY, best); } catch (e) {}
+  SFX.win(); vibrate([80, 60, 80, 60, 250]);
+  for (let i = 0; i < 40; i++) addSpark(rand(40, DW - 40), H * 0.62, ['#ffe14d', '#ffffff', '#ffb300'][i % 3], 300, 1.2, 3);
 }
 
 function collect(p) {
@@ -785,9 +838,13 @@ function update(dt) {
     if (G.tier + 1 < TIERS.length && G.depth >= TIERS[G.tier + 1][0]) { G.tier++; popup('רמה: ' + TIERS[G.tier][1], DW / 2, H * 0.64, '#ffab91', 30); SFX.level(); }
     if (G.invuln > 0) G.invuln -= dt;
     if (G.shield > 0) G.shield -= dt;
-    if ((G.spawnT -= dt) <= 0) { spawnRow(); G.spawnT = spawnInterval(); }
-    if ((G.puT -= dt) <= 0) { spawnPickup(); G.puT = rand(7, 12); }
-  }
+    const left = CFG.goalDepth - G.depth;
+    if ((G.spawnT -= dt) <= 0) { if (left > 60) spawnRow(); G.spawnT = spawnInterval(); }
+    if ((G.puT -= dt) <= 0) { if (left > 60) spawnPickup(); G.puT = rand(7, 12); }
+    if (left < 100 && !G.floorWarn) { G.floorWarn = true; popup('הקרקעית באופק!', DW / 2, H * 0.5, '#ffe14d', 30); }
+    G.floorY = H * 0.72 + left * CFG.ppm;
+    if (left <= 0) winGame();
+  } else if (G.state === 'won') G.floorY = Math.max(H * 0.62, G.floorY - G.scroll * dt);
   if (G.state === 'dying' && G.stateT > 2.2) { G.state = 'over'; G.stateT = 0; }
 
   updateSub(dt);
@@ -1000,6 +1057,7 @@ function drawHUD() {
   txt(Math.floor(G.depth) + " מ'", DW / 2, 28, 26, '#ffffff');
   txt(Math.floor(G.score).toString(), DW - 14, 24, 22, '#ffe14d', 'right', true);
   if (G.mult > 1) txt('×' + G.mult, DW - 14, 50, 18, '#ffb74d', 'right', true);
+  if (CHEAT) txt("צ'יט", DW / 2, 54, 13, '#ff80ab', 'center', false, '700');
   // מד התקדמות למכפיל הבא
   const next = CFG.multSteps[G.mult - 1];
   if (next !== undefined) {
@@ -1025,6 +1083,11 @@ function button(id, label, x, y, w, h, style, fontSize = Math.round(h * 0.4)) {
 
 function drawMenu() {
   const y0 = Math.max(H * 0.34, 200);   // מתחת לצוללת
+  if (CHEAT) {
+    button('cheatGod', 'חסינות: ' + (cheat.god ? 'כן' : 'לא'), DW / 2 + 6, 12, 150, 42, cheat.god ? 'active' : '', 16);
+    button('cheatStart', "התחלה: " + cheat.start + " מ'", DW / 2 - 156, 12, 150, 42, cheat.start ? 'active' : '', 16);
+    txt("מצב צ'יט – לא נשמר בשיא", DW / 2, 72, 14, '#ff80ab', 'center', false, '700');
+  }
   txt('צוללת בננה', DW / 2, y0, 50, '#ffe135');
   txt('התחמקו מכל מה שעולה מלמטה', DW / 2, y0 + 46, 19, '#ffffff', 'center', false, '600');
 
@@ -1043,6 +1106,10 @@ function drawMenu() {
   button('start', 'התחל', DW / 2 - 100, y0 + 206, 200, 58, 'primary');
   button('book', `ספר הישגים (${seenCount()}/${OB_TYPES.length})`, DW / 2 - 110, y0 + 278, 220, 46, '');
   if (best > 0) txt('שיא: ' + best, DW / 2, y0 + 356, 20, '#ffe14d');
+  if (trophies > 0) {
+    c.save(); c.translate(DW / 2 + 58, y0 + 398); c.scale(0.28, 0.28); drawTrophy(c); c.restore();
+    txt(trophies > 1 ? trophies + ' גביעי בננה' : 'גביע הבננה', DW / 2 - 14, y0 + 398, 18, '#ffd54f', 'center', false, '700');
+  }
 }
 
 // ================================================================
@@ -1135,6 +1202,85 @@ function drawTouchHint() {
   c.beginPath(); c.moveTo(DW - 70, y); c.lineTo(DW - 100, y - 22); c.lineTo(DW - 100, y + 22); c.closePath(); c.fill();
 }
 
+// קרקעית הים: חול, סלעים, אצות ותיבת אוצר
+function drawFloor(y) {
+  c.fillStyle = '#c2a46b';
+  c.beginPath(); c.moveTo(-20, H + 20); c.lineTo(-20, y + 10);
+  for (let x = -20; x <= DW + 20; x += 20) c.lineTo(x, y + Math.sin(x * 0.03) * 8);
+  c.lineTo(DW + 20, H + 20); c.closePath(); c.fill();
+  c.fillStyle = '#a88a52';
+  for (let i = 0; i < 14; i++) { c.beginPath(); c.arc((i * 67) % DW + 10, y + 30 + (i * 37) % 120, 3 + i % 3, 0, TAU); c.fill(); }
+  c.fillStyle = '#6d6a75';
+  c.beginPath(); c.ellipse(60, y + 6, 46, 22, 0, Math.PI, TAU); c.fill();
+  c.beginPath(); c.ellipse(345, y + 8, 38, 26, 0, Math.PI, TAU); c.fill();
+  c.strokeStyle = '#2e7d32'; c.lineWidth = 6; c.lineCap = 'round';
+  for (const [x, h] of [[110, 70], [125, 50], [290, 80], [305, 55], [380, 60]]) {
+    c.beginPath(); c.moveTo(x, y + 4);
+    for (let k = 1; k <= 6; k++) c.lineTo(x + Math.sin(T * 1.6 + x + k) * k * 2, y + 4 - h * k / 6);
+    c.stroke();
+  }
+  // תיבת אוצר פתוחה
+  const cx = 200, cy = y - 6;
+  c.fillStyle = '#6d3f1e'; rr(c, cx - 36, cy - 26, 72, 32, 4); c.fill();
+  c.fillStyle = '#ffd54f'; c.beginPath(); c.ellipse(cx, cy - 26, 32, 10, 0, Math.PI, TAU); c.fill();
+  c.fillStyle = '#5a3216'; c.save(); c.translate(cx, cy - 26); c.rotate(-0.5); rr(c, -36, -30, 72, 30, 6); c.fill(); c.restore();
+  c.strokeStyle = '#ffca28'; c.lineWidth = 3; c.strokeRect(cx - 36, cy - 20, 72, 6);
+  const gl = 0.25 + 0.15 * Math.sin(T * 3);
+  c.fillStyle = `rgba(255,225,80,${gl})`; c.beginPath(); c.arc(cx, cy - 34, 30, 0, TAU); c.fill();
+}
+
+// גביע הבננה המוזהבת (מרכז בבסיס, גובה ~140). assets/trophy.png מחליף את הציור
+function drawTrophy(g) {
+  g.save(); g.translate(0, -70); const im = drawImg(g, 'trophy'); g.restore(); if (im) return;
+  const gold = g.createLinearGradient(-50, 0, 50, 0);
+  gold.addColorStop(0, '#b8860b'); gold.addColorStop(0.45, '#ffe066'); gold.addColorStop(1, '#c99700');
+  g.fillStyle = gold; g.strokeStyle = '#7a5500'; g.lineWidth = 3;
+  // בסיס
+  rr(g, -42, -18, 84, 18, 4); g.fill(); g.stroke();
+  rr(g, -28, -32, 56, 16, 3); g.fill(); g.stroke();
+  g.fillRect(-7, -60, 14, 30); g.strokeRect(-7, -60, 14, 30);
+  // ידיות
+  g.lineWidth = 8; g.strokeStyle = '#c99700';
+  g.beginPath(); g.arc(-44, -100, 16, Math.PI * 0.5, Math.PI * 1.5); g.stroke();
+  g.beginPath(); g.arc(44, -100, 16, -Math.PI * 0.5, Math.PI * 0.5); g.stroke();
+  // כוס
+  g.lineWidth = 3; g.strokeStyle = '#7a5500';
+  g.beginPath(); g.moveTo(-46, -126); g.lineTo(46, -126); g.quadraticCurveTo(44, -62, 0, -58); g.quadraticCurveTo(-44, -62, -46, -126); g.closePath(); g.fill(); g.stroke();
+  // בננה על הכוס
+  g.fillStyle = '#ffe135'; g.strokeStyle = '#8d6e00'; g.lineWidth = 2.5;
+  g.beginPath(); g.moveTo(-24, -104); g.quadraticCurveTo(0, -70, 26, -106); g.quadraticCurveTo(2, -84, -24, -104); g.fill(); g.stroke();
+  g.fillStyle = '#5d4037'; g.beginPath(); g.arc(26, -106, 2.5, 0, TAU); g.fill();
+  // ברק
+  g.fillStyle = 'rgba(255,255,255,0.55)'; g.beginPath(); g.ellipse(-26, -110, 5, 12, 0.2, 0, TAU); g.fill();
+}
+
+function drawWin() {
+  const t = G.stateT;
+  if (t < 2) return;
+  const a = clamp((t - 2) / 0.5, 0, 1);
+  c.save(); c.globalAlpha = a;
+  drawPanel(440);
+  const y0 = H / 2 - 220;
+  txt('הגעתם לקרקעית!', DW / 2, y0 + 40, 34, '#69f0ae');
+  // גביע עם קרני אור מסתובבות
+  const ty = y0 + 200, s = Math.min(1, (t - 2) / 0.6);
+  c.save(); c.translate(DW / 2, ty - 70); c.rotate(T * 0.4);
+  c.fillStyle = 'rgba(255,224,102,0.18)';
+  for (let i = 0; i < 10; i++) { c.rotate(TAU / 10); c.beginPath(); c.moveTo(0, 0); c.lineTo(-12, -95); c.lineTo(12, -95); c.closePath(); c.fill(); }
+  c.restore();
+  c.save(); c.translate(DW / 2, ty); c.scale(s, s); c.rotate(Math.sin(T * 2) * 0.05); drawTrophy(c); c.restore();
+  if (Math.random() < 0.3) addSpark(DW / 2 + rand(-60, 60), ty - rand(20, 130), '#fff59d', 60, 0.6, 2);
+  txt('גביע הבננה המוזהבת', DW / 2, ty + 28, 22, '#ffd54f');
+  txt('ניקוד: ' + Math.floor(G.score), DW / 2, ty + 70, 28, '#ffe14d');
+  if (G.bonus) txt('כולל בונוס לבבות: ' + G.bonus, DW / 2, ty + 102, 17, '#ff8a80', 'center', false, '600');
+  txt(G.newBest ? 'שיא חדש!' : 'שיא: ' + best, DW / 2, ty + 130, 20, G.newBest ? '#69f0ae' : '#b0bec5');
+  if (t > 3.2) {
+    button('again', 'שחק שוב', DW / 2 + 6, ty + 150, 140, 52, 'primary');
+    button('menu', 'תפריט', DW / 2 - 146, ty + 150, 140, 52, '');
+  }
+  c.restore();
+}
+
 function drawPanel(h) {
   c.fillStyle = 'rgba(0,10,30,0.72)'; rr(c, 30, H / 2 - h / 2, DW - 60, h, 22); c.fill();
   c.strokeStyle = 'rgba(255,255,255,0.25)'; c.lineWidth = 2; c.stroke();
@@ -1160,6 +1306,7 @@ function render() {
     if (!(rule ? rule(c, o) : drawImg(c, o.T.id))) o.T.draw(c, o);
     c.restore();
   }
+  if (G.floorY < H + 20) drawFloor(G.floorY);
   if (G.state !== 'over' && G.state !== 'book') drawSub();
   for (const p of particles) if (p.t === 's') {
     c.globalAlpha = Math.max(0, p.life / p.max); c.fillStyle = p.color;
@@ -1187,6 +1334,7 @@ function render() {
   drawTouchHint();
   if (G.state === 'menu') drawMenu();
   if (G.state === 'book') drawBook();
+  if (G.state === 'won') drawWin();
   if (G.state === 'over') {
     drawPanel(300);
     const y0 = H / 2 - 150;
