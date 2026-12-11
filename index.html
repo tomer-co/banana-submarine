@@ -13,6 +13,17 @@
     -webkit-user-select: none; user-select: none; -webkit-tap-highlight-color: transparent; }
   body { display: flex; align-items: center; justify-content: center; }
   canvas { display: block; }
+  #nameBox { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center;
+    background: rgba(0,10,30,0.6); z-index: 10; font-family: system-ui, "Segoe UI", Arial, sans-serif; }
+  #nameBox .nb { background: #0b2545; border: 2px solid #ffe14d; border-radius: 20px; padding: 22px 20px;
+    width: min(320px, 84vw); text-align: center; color: #fff; box-shadow: 0 10px 40px rgba(0,0,0,0.5); }
+  #nameBox .t { font-size: 24px; font-weight: 800; color: #ffe14d; margin-bottom: 6px; }
+  #nameBox .s { font-size: 16px; margin-bottom: 14px; color: #e0f7fa; }
+  #nameBox input { width: 100%; box-sizing: border-box; font-size: 20px; padding: 10px 12px; border-radius: 12px;
+    border: 2px solid #80deea; background: #fff; color: #000; text-align: center; -webkit-user-select: text; user-select: text; }
+  #nameBox button { margin-top: 14px; width: 100%; font-size: 20px; font-weight: 800; padding: 11px; border: 0;
+    border-radius: 14px; background: #ffe14d; color: #3e2a00; }
+  #nameBox .skip { display: inline-block; margin-top: 12px; color: #b0bec5; font-size: 15px; text-decoration: underline; }
 </style>
 </head>
 <body>
@@ -41,7 +52,7 @@ const CFG = {
   goalDepth: 2500,     // קרקעית הים: הגעה לכאן = ניצחון וגביע
   lifeBonus: 500,      // בונוס ניקוד לכל לב שנשאר בניצחון
 };
-const VERSION = '1.1';   // לעדכן בכל העלאה
+const VERSION = '1.2';   // לעדכן בכל העלאה
 const DEBUG = /debug/.test(location.search);
 // מצב צ'יט: קוד סודי במסך הפתיחה (נשמר בטלפון), או ?cheat=67 בכתובת.
 // הקוד: פינה ימנית-עליונה, שמאלית-עליונה, ימנית-תחתונה, שמאלית-תחתונה, ואז 3 לחיצות על הכותרת
@@ -54,7 +65,10 @@ const secret = { n: 0, t: 0 };
 const CHEAT_STARTS = [0, 500, 1000, 1500, 2000, 2450];
 const cheat = { god: true, start: 0 };
 const BEST_KEY = 'bananaSub.best';
-const TROPHY_KEY = 'bananaSub.trophies';   // כמה פעמים הגיעו לקרקעית
+const TROPHY_KEY = 'bananaSub.trophies';
+// טבלת שיאים משותפת (גוגל שיטס). הכתובת: Deploy → Web app URL של הסקריפט
+const SCORES_URL = 'https://script.google.com/macros/s/AKfycby7zN_5-sZXxHaJGhreUQfxwXnz0EJuZX9AmEha-H77X_TzvvyUPoAf4feHcVkTXzgB/exec';
+const LB_SIZE = 5;   // כמה פעמים הגיעו לקרקעית
 const CONTROL_KEY = 'bananaSub.control';
 
 // ================================================================
@@ -204,7 +218,9 @@ function touchDir() {
   return clamp(d, -1, 1);
 }
 window.addEventListener('keydown', e => {
+  if (e.target && e.target.tagName === 'INPUT') return;   // הקלדת שם בטבלת השיאים
   input.keys[e.code] = true;
+  if (e.code === 'Escape' && G.state === 'scores') { G.state = 'menu'; return; }
   if (e.code === 'Space' || e.code === 'Enter') onTap();
   if (e.code === 'Escape' && G.state === 'book') G.state = 'menu';
   if (G.state === 'book' && (e.code === 'ArrowDown' || e.code === 'ArrowUp')) book.scroll = clamp(book.scroll + (e.code === 'ArrowDown' ? 60 : -60), 0, book.max);
@@ -256,6 +272,7 @@ let T = 0; // שעון אנימציה כללי
 const ZONES = [[0, 'פני המים'], [200, 'אזור הדמדומים'], [1000, 'אזור חצות'], [2000, 'אתם כבר ממש מתקדמים!']];
 
 function startGame() {
+  G.run = (G.run || 0) + 1; lb.msg = '';
   Object.assign(G, { state: 'playing', paused: false, t: 0, depth: 0, score: 0, speed: CFG.baseSpeed,
     lives: CFG.lives, invuln: 0, shield: 0, cleanDepth: 0, mult: 1, spawnT: 1.2, puT: rand(6, 10),
     hitStop: 0, shake: 0, slowT: 0, flash: 0, stateT: 0, newBest: false, nextMark: 250, zone: 0, tier: 0,
@@ -275,8 +292,14 @@ function startGame() {
 // x,y ביחידות משחק; בלי קואורדינטות (מקלדת) = הפעולה הראשית
 function onTap(x, y) {
   audioInit();
+  if (lb.asking) return;
   if (G.paused) { G.paused = false; return; }
   const b = x == null ? null : buttons.find(b => x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h);
+  if (G.state === 'scores') {
+    if (b && b.id === 'back') { G.state = 'menu'; SFX.bloop(); }
+    else if (b && b.id === 'retry') lbLoad();
+    return;
+  }
   if (G.state === 'book') {
     if (b && b.id === 'back') { G.state = 'menu'; SFX.bloop(); }
     return;
@@ -301,6 +324,7 @@ function onTap(x, y) {
     if (b && b.id === 'cheatStart') { cheat.start = CHEAT_STARTS[(CHEAT_STARTS.indexOf(cheat.start) + 1) % CHEAT_STARTS.length]; SFX.bloop(); return; }
     if (b && CONTROLS.some(([id]) => id === b.id)) setControl(b.id);
     else if (b && b.id === 'book') { G.state = 'book'; book.scroll = 0; SFX.bloop(); }
+    else if (b && b.id === 'scores') { G.state = 'scores'; lbLoad(); SFX.bloop(); }
     else if (x == null || (b && b.id === 'start')) {
       if (controlMode === 'tilt') requestTiltPermission();
       goFullscreen(); startGame();
@@ -799,6 +823,7 @@ function winGame() {
   if (G.score > best && !CHEAT) { best = Math.floor(G.score); G.newBest = true; }
   if (!CHEAT) try { localStorage.setItem(TROPHY_KEY, trophies); localStorage.setItem(BEST_KEY, best); } catch (e) {}
   SFX.win(); vibrate([80, 60, 80, 60, 250]);
+  lbAfterGame(3.4);
   for (let i = 0; i < 40; i++) addSpark(rand(40, DW - 40), H * 0.62, ['#ffe14d', '#ffffff', '#ffb300'][i % 3], 300, 1.2, 3);
 }
 
@@ -824,7 +849,7 @@ function update(dt) {
     G.t += dt;
     G.speed = CFG.maxSpeed - (CFG.maxSpeed - CFG.baseSpeed) * Math.exp(-G.t / CFG.tau);
   }
-  let spd = G.state === 'menu' || G.state === 'book' ? 3 : playing ? G.speed : G.speed * Math.max(0, 1 - G.stateT * 0.8);
+  let spd = G.state === 'menu' || G.state === 'book' || G.state === 'scores' ? 3 : playing ? G.speed : G.speed * Math.max(0, 1 - G.stateT * 0.8);
   if (G.slowT > 0) { G.slowT -= dt; spd *= 0.85; }
   G.scroll = spd * CFG.ppm;
 
@@ -846,7 +871,7 @@ function update(dt) {
     G.floorY = H * 0.72 + left * CFG.ppm;
     if (left <= 0) winGame();
   } else if (G.state === 'won') G.floorY = Math.max(H * 0.62, G.floorY - G.scroll * dt);
-  if (G.state === 'dying' && G.stateT > 2.2) { G.state = 'over'; G.stateT = 0; }
+  if (G.state === 'dying' && G.stateT > 2.2) { G.state = 'over'; G.stateT = 0; lbAfterGame(1.2); }
 
   updateSub(dt);
 
@@ -1105,7 +1130,8 @@ function drawMenu() {
   else txt('הטו את הטלפון ימינה ושמאלה', DW / 2, hy, 15, '#e0f7fa', 'center', false, '500');
 
   button('start', 'התחל', DW / 2 - 100, y0 + 206, 200, 58, 'primary');
-  button('book', `ספר הישגים (${seenCount()}/${OB_TYPES.length})`, DW / 2 - 110, y0 + 278, 220, 46, '');
+  button('book', `ספר הישגים (${seenCount()}/${OB_TYPES.length})`, DW / 2 + 4, y0 + 278, 172, 46, '', 16);
+  button('scores', 'טבלת שיאים', DW / 2 - 176, y0 + 278, 172, 46, '', 16);
   if (best > 0) txt('שיא: ' + best, DW / 2, y0 + 356, 20, '#ffe14d');
   if (trophies > 0) {
     c.save(); c.translate(DW / 2 + 58, y0 + 398); c.scale(0.28, 0.28); drawTrophy(c); c.restore();
@@ -1283,6 +1309,111 @@ function drawWin() {
   c.restore();
 }
 
+// ================================================================
+//  טבלת שיאים משותפת: כל שחקן (לפי מזהה שנשמר בטלפון) מופיע פעם אחת, עם השיא שלו
+//  והשם שבחר בפעם הראשונה. ריצות צ'יט לא נשלחות
+// ================================================================
+const PID_KEY = 'bananaSub.pid', NAME_KEY = 'bananaSub.name';
+let pid = '', myName = '';
+try {
+  pid = localStorage.getItem(PID_KEY) || '';
+  if (!pid) { pid = Date.now().toString(36) + Math.random().toString(36).slice(2, 10); localStorage.setItem(PID_KEY, pid); }
+  myName = localStorage.getItem(NAME_KEY) || '';
+} catch (e) { pid = pid || Math.random().toString(36).slice(2); }
+const lb = { top: null, state: 'idle', msg: '', msgColor: '#69f0ae', asking: false };
+
+function lbFetch(params) {
+  const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  if (ctrl) setTimeout(() => ctrl.abort(), 12000);
+  return fetch(SCORES_URL + '?' + new URLSearchParams({ ...params, id: pid }), ctrl ? { signal: ctrl.signal } : {})
+    .then(r => r.json())
+    .then(d => { if (!d || !Array.isArray(d.top)) throw new Error('bad'); lb.top = d.top; lb.state = 'ok'; return d; });
+}
+function lbLoad() {
+  if (!SCORES_URL) { lb.state = 'off'; return; }
+  lb.state = 'loading';
+  lbFetch({ action: 'top' }).catch(() => { lb.state = 'error'; });
+}
+// בסוף ריצה: בודקים מול הטבלה העדכנית אם נכנסנו לטופ, ורק אז שולחים / שואלים שם
+function lbAfterGame(delay) {
+  if (!SCORES_URL || CHEAT) return;
+  const score = Math.floor(G.score), depth = Math.floor(G.depth), run = G.run;
+  if (score <= 0) return;
+  lbFetch({ action: 'top' }).then(d => {
+    const mine = d.top.find(e => e.me);
+    if (mine && mine.score >= score) return;
+    if (!mine && d.top.length >= LB_SIZE && d.top[LB_SIZE - 1].score >= score) return;
+    if (myName) lbSubmit(score, depth, myName);
+    else setTimeout(() => { if (G.run === run && (G.state === 'over' || G.state === 'won')) askName(score, depth); }, delay * 1000);
+  }).catch(() => {});
+}
+function lbSubmit(score, depth, name) {
+  lbFetch({ action: 'submit', name, score, depth }).then(d => {
+    if (d.name) { myName = d.name; try { localStorage.setItem(NAME_KEY, myName); } catch (e) {} }
+    const r = d.top.findIndex(e => e.me);
+    if (r >= 0) { lb.msg = 'נכנסתם לטבלת השיאים! מקום ' + (r + 1); lb.msgColor = '#69f0ae'; SFX.level(); }
+  }).catch(() => { lb.msg = 'לא הצלחנו לשמור בטבלה (אין חיבור?)'; lb.msgColor = '#ffcc80'; });
+}
+function askName(score, depth) {
+  lb.asking = true;
+  const box = document.createElement('div');
+  box.id = 'nameBox';
+  box.innerHTML = '<div class="nb"><div class="t">נכנסתם לטופ ' + LB_SIZE + '!</div>' +
+    '<div class="s">איך לקרוא לכם בטבלת השיאים?<br>השם יישמר לתמיד</div>' +
+    '<input maxlength="12" placeholder="השם שלכם" dir="auto" autocomplete="nickname">' +
+    '<button type="button">שמור</button><div><span class="skip">לא עכשיו</span></div></div>';
+  document.body.appendChild(box);
+  const inp = box.querySelector('input'), close = () => { box.remove(); lb.asking = false; };
+  const save = () => {
+    const name = inp.value.replace(/\s+/g, ' ').trim();
+    if (!name) { inp.focus(); return; }
+    myName = name; try { localStorage.setItem(NAME_KEY, name); } catch (e) {}
+    close(); lbSubmit(score, depth, name);
+  };
+  box.querySelector('button').onclick = save;
+  box.querySelector('.skip').onclick = close;
+  inp.addEventListener('keydown', e => { if (e.key === 'Enter') save(); });
+  setTimeout(() => inp.focus(), 50);
+}
+
+function drawScores() {
+  const L = 24, R = DW - 24, top = Math.max(60, H * 0.12), h = 470;
+  c.fillStyle = 'rgba(0,10,30,0.5)'; c.fillRect(0, 0, DW, H);
+  c.fillStyle = 'rgba(8,30,62,0.94)'; rr(c, L, top, R - L, h, 22); c.fill();
+  c.strokeStyle = '#ffe14d'; c.lineWidth = 2; c.stroke();
+  c.save(); c.translate(DW / 2, top + 66); c.scale(0.36, 0.36); drawTrophy(c); c.restore();
+  txt('טבלת שיאים', DW / 2, top + 92, 32, '#ffe14d');
+  const y1 = top + 136;
+  // כותרות עמודות: מקום ושם מימין, ניקוד ועומק משמאל
+  ptxt('שם', R - 70, y1, 14, '#80deea', '700'); ptxt('ניקוד', L + 140, y1, 14, '#80deea', '700'); ptxt('עומק', L + 58, y1, 14, '#80deea', '700');
+  const msg = { off: 'הטבלה עוד לא חוברה', loading: 'טוען...', error: 'אין חיבור לאינטרנט', idle: 'טוען...' }[lb.state];
+  if (msg && !lb.top) {
+    txt(msg, DW / 2, y1 + 120, 22, '#e0f7fa', 'center', false, '700');
+    if (lb.state === 'error') button('retry', 'נסו שוב', DW / 2 - 70, y1 + 160, 140, 46, '');
+  } else if (lb.top && !lb.top.length) {
+    txt('עוד אין תוצאות', DW / 2, y1 + 100, 24, '#e0f7fa', 'center', false, '700');
+    txt('היו הראשונים!', DW / 2, y1 + 134, 20, '#ffe14d', 'center', false, '700');
+  } else if (lb.top) {
+    const medal = ['#ffd54f', '#cfd8dc', '#ffab76'];
+    lb.top.forEach((e, i) => {
+      const y = y1 + 44 + i * 52;
+      c.fillStyle = e.me ? 'rgba(105,240,174,0.22)' : i % 2 ? 'rgba(255,255,255,0.04)' : 'rgba(255,255,255,0.09)';
+      rr(c, L + 10, y - 22, R - L - 20, 44, 12); c.fill();
+      if (e.me) { c.strokeStyle = '#69f0ae'; c.lineWidth = 2; c.stroke(); }
+      c.fillStyle = medal[i] || 'rgba(255,255,255,0.18)'; c.beginPath(); c.arc(R - 32, y, 15, 0, TAU); c.fill();
+      ptxt(String(i + 1), R - 32, y + 1, 17, i < 3 ? '#3e2a00' : '#fff', '900');
+      c.font = '700 18px system-ui, "Segoe UI", Arial, sans-serif'; c.textAlign = 'right'; c.textBaseline = 'middle';
+      c.direction = 'rtl'; c.fillStyle = e.me ? '#b9f6ca' : '#fff';
+      let nm = e.name; while (nm.length > 1 && c.measureText(nm + '…').width > 112) nm = nm.slice(0, -1);
+      c.fillText(nm === e.name ? nm : nm + '…', R - 56, y + 1);
+      ptxt(String(e.score), L + 140, y + 1, 19, '#ffe14d', '800');
+      ptxt(e.depth + " מ'", L + 58, y + 1, 16, '#b3e5fc', '700');
+    });
+  }
+  if (myName) txt('השם שלכם: ' + myName, DW / 2, top + h - 22, 15, '#b0bec5', 'center', false, '600');
+  button('back', 'חזרה', DW / 2 - 70, top + h + 16, 140, 50, 'primary');
+}
+
 function drawPanel(h) {
   c.fillStyle = 'rgba(0,10,30,0.72)'; rr(c, 30, H / 2 - h / 2, DW - 60, h, 22); c.fill();
   c.strokeStyle = 'rgba(255,255,255,0.25)'; c.lineWidth = 2; c.stroke();
@@ -1309,7 +1440,7 @@ function render() {
     c.restore();
   }
   if (G.floorY < H + 20) drawFloor(G.floorY);
-  if (G.state !== 'over' && G.state !== 'book') drawSub();
+  if (G.state !== 'over' && G.state !== 'book' && G.state !== 'scores') drawSub();
   for (const p of particles) if (p.t === 's') {
     c.globalAlpha = Math.max(0, p.life / p.max); c.fillStyle = p.color;
     c.beginPath(); c.arc(p.x, p.y, p.r, 0, TAU); c.fill();
@@ -1336,6 +1467,11 @@ function render() {
   drawTouchHint();
   if (G.state === 'menu') drawMenu();
   if (G.state === 'book') drawBook();
+  if (G.state === 'scores') drawScores();
+  if ((G.state === 'over' || G.state === 'won') && lb.msg) {
+    const yb = H / 2 - (G.state === 'won' ? 220 : 150) - 26;
+    txt(lb.msg, DW / 2, yb, 20, lb.msgColor, 'center', false, '800');
+  }
   if (G.state === 'won') drawWin();
   if (G.state === 'over') {
     drawPanel(300);
